@@ -30,7 +30,7 @@ try{
  $('login').addEventListener('submit',e=>{e.preventDefault();locked(async()=>{status('Signing in…');try{const {data,error}=await client.auth.signInWithPassword({email:$('email').value.trim(),password:$('password').value});if(error||!data.session){status('Sign-in unsuccessful. Check your credentials or try again later.');return;}await inspect(data.session);}finally{$('password').value='';}});});
  $('setup').addEventListener('click',()=>locked(async()=>{status('Creating authenticator…');const {data,error}=await client.auth.mfa.enroll({factorType:'totp',friendlyName:'TSG Management',issuer:'TSG Florist Garden Centre'});if(error||!data?.totp){status('Authenticator setup unsuccessful. If setup was previously abandoned, contact the owner before retrying.');return;}factorId=data.id;const qr=data.totp.qr_code;if(typeof qr==='string'&&qr.startsWith('data:image/svg+xml')){$('qr').src=qr;$('qr').hidden=false;}$('secret').textContent=data.totp.secret;$('manual').hidden=false;$('setup').hidden=true;$('verify').hidden=false;$('mfaHelp').textContent='Scan the QR code or enter the setup key manually, then enter the six-digit code.';status('Waiting for authenticator code.');}));
  $('verify').addEventListener('submit',e=>{e.preventDefault();locked(async()=>{if(!factorId)return;const code=$('otp').value;$('otp').value='';if(!/^\d{6}$/.test(code))return;status('Verifying code…');const {data,error}=await client.auth.mfa.challengeAndVerify({factorId,code});if(error){status('Code not verified. Enter a fresh code and retry.');return;}if(!data?.access_token){status('Verification session unavailable. Sign out and retry.');return;}await inspect(data);});});
- $('logout').addEventListener('click',()=>locked(async()=>{if(deviceId||crossId){status('Revoke both test devices before signing out.');return;} $('testing').hidden=true;staffId=null;clearSessions();$('pin').value='';clearMfa();try{const {error}=await client.auth.signOut({scope:'local'});if(error)throw error;status('Signed out.');}catch{status('Server sign-out could not be confirmed. Local session discarded.');}finally{client=freshClient();$('session').hidden=true;$('login').hidden=false;$('sessionDetail').textContent='';$('sessionTitle').textContent='Session';}}));
+ $('logout').addEventListener('click',()=>locked(async()=>{if(deviceId||crossId){status('Revoke both test devices before signing out.');return;} $('testing').hidden=true;staffId=null;$('pinTarget').replaceChildren(new Option('Select staff',''));$('newPin').value='';$('confirmPin').value='';$('pinResult').textContent='';clearSessions();$('pin').value='';clearMfa();try{const {error}=await client.auth.signOut({scope:'local'});if(error)throw error;status('Signed out.');}catch{status('Server sign-out could not be confirmed. Local session discarded.');}finally{client=freshClient();$('session').hidden=true;$('login').hidden=false;$('sessionDetail').textContent='';$('sessionTitle').textContent='Session';}}));
 }catch{status('Login library could not load. Check your internet connection and reload.');}
 
 const report = msg => { $('results').textContent=msg; };
@@ -123,3 +123,30 @@ testAction('crossRevoke',async()=>{
  const {error}=await client.rpc('tsg_revoke_device',{p_device_id:crossId});if(error){crossReport('Device B revocation failed.');return;}
  crossId=null;crossToken=null;crossSessions.length=0;$('crossSaved').replaceChildren();$('crossIdentity').textContent='';crossReport('Device B revoked.');
 });
+
+// Management-only PIN configuration; independent of test device controls.
+const pinReport = msg => { $('pinResult').textContent=msg; };
+async function loadStaffProfiles(){
+ const select=$('pinTarget');
+ select.replaceChildren(new Option('Select staff',''));
+ const {data,error}=await client.rpc('tsg_list_staff_pin_status');
+ if(error||!Array.isArray(data)){pinReport('Staff list unavailable or access denied.');return;}
+ for(const p of data){
+  if(typeof p.staff_id!=='string'||typeof p.display_name!=='string')continue;
+  select.add(new Option(`${p.display_name} — ${p.pin_configured?'PIN configured':'No PIN configured'}`,p.staff_id));
+ }
+ pinReport('Active staff loaded. Select the intended account.');
+}
+$('loadStaff').addEventListener('click',()=>locked(async()=>{if(staffId)await loadStaffProfiles();}));
+$('setStaffPin').addEventListener('click',()=>locked(async()=>{
+ const select=$('pinTarget'), target=select.value, pin=$('newPin').value, confirmation=$('confirmPin').value;
+ $('newPin').value='';$('confirmPin').value='';
+ if(!staffId||!target||!/^\d{4}$/.test(pin)||pin!==confirmation){pinReport('Select a staff member and enter matching four-digit PINs.');return;}
+ if(!confirm(`Set or reset PIN for ${select.selectedOptions[0].textContent}? Their existing sessions will end.`))return;
+ try{
+  const r=await endpoint('tsg-staff-pin-config',{staff_id:target,pin},true);
+  if(!r.ok){pinReport(`PIN configuration unsuccessful: HTTP ${r.http} — ${r.status}`);return;}
+  await loadStaffProfiles();
+  pinReport('PIN configuration successful. Reload the till staff list to test.');
+ }catch{pinReport('Request outcome could not be confirmed. Reload staff status before retrying.');}
+}));
